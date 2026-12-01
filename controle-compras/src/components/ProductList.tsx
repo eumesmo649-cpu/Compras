@@ -1,169 +1,75 @@
-import { FormEvent, useRef, useState } from 'react';
-import { formatCents, normalizeDecimal, PRICE_DECIMALS, QTY_DECIMALS, subtotalCents } from '../lib/money';
-
-interface Values {
-  name: string;
-  price: string;
-  quantity: string;
-}
+import { useState } from 'react';
+import { formatCents, formatDecimalBR, formatPrice, subtotalCents } from '../lib/money';
+import type { Product } from '../lib/types';
+import ProductForm from './ProductForm';
 
 interface Props {
-  initial?: Values;
-  submitLabel: string;
-  onSubmit: (v: Values) => void;
-  onCancel?: () => void;
-  autoFocusName?: boolean;
+  products: Product[];
+  onEdit: (p: Product) => void;
+  onDelete: (p: Product) => void;
 }
 
-/**
- * Campo de preço com vírgula fixa (estilo calculadora):
- * o usuário digita apenas dígitos e a vírgula avança automaticamente.
- * Ex.: digita 1 2 5 0 → exibe "12,50"; digita mais 5 → "125,05" (não, avança: "1.250,5" não, sempre 2 casas)
- * Internamente: mantém apenas dígitos, insere vírgula antes dos últimos 2.
- */
-function usePriceMask(initial: string) {
-  // Converte valor canônico ("12.5") em dígitos brutos ("1250")
-  const toDigits = (canonical: string) => {
-    const [i, f = ''] = canonical.split('.');
-    return (i + f.padEnd(2, '0').slice(0, 2)).replace(/\D/g, '');
-  };
+export default function ProductList({ products, onEdit, onDelete }: Props) {
+  const [editingId, setEditingId] = useState<string | null>(null);
 
-  const [digits, setDigits] = useState(() => initial ? toDigits(initial) : '');
-
-  // Exibe como "0,00", "12,50", "1.250,00" etc.
-  const display = (() => {
-    const d = digits.replace(/^0+/, '') || '0';
-    const padded = d.padStart(3, '0');
-    const intPart = padded.slice(0, padded.length - 2).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-    const fracPart = padded.slice(-2);
-    return `${intPart},${fracPart}`;
-  })();
-
-  // Valor canônico para cálculo ("12.50")
-  const canonical = (() => {
-    const d = digits.replace(/^0+/, '') || '0';
-    const padded = d.padStart(3, '0');
-    return `${padded.slice(0, padded.length - 2)}.${padded.slice(-2)}`;
-  })();
-
-  function handleKey(e: React.KeyboardEvent<HTMLInputElement>) {
-    if (e.key >= '0' && e.key <= '9') {
-      e.preventDefault();
-      if (digits.length >= 10) return; // limite razoável
-      setDigits((d) => (d + e.key).replace(/^0+/, '') || '0');
-    } else if (e.key === 'Backspace') {
-      e.preventDefault();
-      setDigits((d) => d.slice(0, -1));
-    }
-  }
-
-  function reset() { setDigits(''); }
-
-  return { display, canonical, digits, handleKey, reset };
-}
-
-/** Formulário usado tanto para adicionar quanto para editar um produto. */
-export default function ProductForm({ initial, submitLabel, onSubmit, onCancel, autoFocusName }: Props) {
-  const [name, setName] = useState(initial?.name ?? '');
-  const price = usePriceMask(initial?.price ?? '');
-  const [qty, setQty] = useState(initial?.quantity.replace('.', ',') ?? '');
-  const [errors, setErrors] = useState<{ name?: string; price?: string; qty?: string }>({});
-  const nameRef = useRef<HTMLInputElement>(null);
-
-  const p = normalizeDecimal(price.canonical, PRICE_DECIMALS);
-  const q = normalizeDecimal(qty, QTY_DECIMALS);
-  const preview = p !== null && q !== null ? formatCents(subtotalCents(p, q)) : null;
-
-  function submit(e: FormEvent) {
-    e.preventDefault();
-    const next: typeof errors = {};
-    const trimmed = name.trim();
-    if (!trimmed) next.name = 'Informe o nome do produto.';
-    if (!price.digits || price.canonical === '0.00') next.price = 'Informe o preço.';
-    if (qty.trim() === '') next.qty = 'Informe a quantidade.';
-    else if (q === null) next.qty = `Quantidade inválida (até ${QTY_DECIMALS} casas, sem negativos).`;
-    else if (/^0+([.,]0*)?$/.test(qty.trim())) next.qty = 'A quantidade deve ser maior que zero.';
-    setErrors(next);
-    if (Object.keys(next).length) return;
-    onSubmit({ name: trimmed, price: p!, quantity: q! });
-    if (!initial) {
-      setName('');
-      price.reset();
-      setQty('');
-      nameRef.current?.focus();
-    }
+  if (products.length === 0) {
+    return (
+      <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-8 text-center text-slate-500">
+        Nenhum produto ainda. Adicione o primeiro acima.
+      </div>
+    );
   }
 
   return (
-    <form onSubmit={submit} noValidate className="space-y-3">
-      <div>
-        <label htmlFor={`n-${initial ? 'e' : 'a'}`} className="block text-sm font-medium text-slate-700 mb-1">
-          Produto
-        </label>
-        <input
-          id={`n-${initial ? 'e' : 'a'}`}
-          ref={nameRef}
-          className={`field ${errors.name ? 'field-error' : ''}`}
-          value={name}
-          maxLength={200}
-          autoFocus={autoFocusName}
-          autoComplete="off"
-          placeholder="Ex.: Camiseta básica"
-          onChange={(e) => setName(e.target.value)}
-        />
-        {errors.name && <p className="mt-1 text-sm text-red-600">{errors.name}</p>}
-      </div>
-      <div className="grid grid-cols-2 gap-3">
-        <div>
-          <label htmlFor={`p-${initial ? 'e' : 'a'}`} className="block text-sm font-medium text-slate-700 mb-1">
-            Preço unitário (R$)
-          </label>
-          <input
-            id={`p-${initial ? 'e' : 'a'}`}
-            className={`field text-right font-mono ${errors.price ? 'field-error' : ''}`}
-            inputMode="numeric"
-            value={price.display}
-            autoComplete="off"
-            readOnly
-            onKeyDown={price.handleKey}
-          />
-          {errors.price && <p className="mt-1 text-sm text-red-600">{errors.price}</p>}
-        </div>
-        <div>
-          <label htmlFor={`q-${initial ? 'e' : 'a'}`} className="block text-sm font-medium text-slate-700 mb-1">
-            Quantidade
-          </label>
-          <input
-            id={`q-${initial ? 'e' : 'a'}`}
-            className={`field ${errors.qty ? 'field-error' : ''}`}
-            inputMode="decimal"
-            value={qty}
-            autoComplete="off"
-            placeholder="1"
-            onChange={(e) => setQty(e.target.value)}
-          />
-          {errors.qty && <p className="mt-1 text-sm text-red-600">{errors.qty}</p>}
-        </div>
-      </div>
-      <p className="text-sm text-slate-500 h-5" aria-live="polite">
-        {preview ? (
-          <>
-            Subtotal: <span className="font-semibold text-slate-800">{preview}</span>
-          </>
+    <ul className="space-y-2">
+      {products.map((p) =>
+        editingId === p.id ? (
+          <li key={p.id} className="rounded-2xl bg-white p-4 ring-2 ring-teal-600">
+            <ProductForm
+              initial={p}
+              submitLabel="Salvar"
+              autoFocusName
+              onCancel={() => setEditingId(null)}
+              onSubmit={(v) => {
+                onEdit({ ...v, id: p.id });
+                setEditingId(null);
+              }}
+            />
+          </li>
         ) : (
-          ' '
-        )}
-      </p>
-      <div className={onCancel ? 'grid grid-cols-2 gap-3' : ''}>
-        {onCancel && (
-          <button type="button" className="btn btn-secondary" onClick={onCancel}>
-            Cancelar
-          </button>
-        )}
-        <button type="submit" className={`btn btn-primary ${onCancel ? '' : 'w-full'}`}>
-          {submitLabel}
-        </button>
-      </div>
-    </form>
+          <li key={p.id} className="rounded-2xl bg-white p-4 ring-1 ring-slate-200">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="font-semibold text-slate-900 break-words">{p.name}</p>
+                <p className="mt-0.5 text-sm text-slate-500">
+                  {formatPrice(p.price)} × {formatDecimalBR(p.quantity)}
+                </p>
+              </div>
+              <p className="shrink-0 text-lg font-bold text-slate-900 tabular-nums">
+                {formatCents(subtotalCents(p.price, p.quantity))}
+              </p>
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                className="btn btn-secondary !h-11"
+                onClick={() => setEditingId(p.id)}
+                aria-label={`Editar ${p.name}`}
+              >
+                Editar
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary !h-11 !text-red-600"
+                onClick={() => onDelete(p)}
+                aria-label={`Excluir ${p.name}`}
+              >
+                Excluir
+              </button>
+            </div>
+          </li>
+        ),
+      )}
+    </ul>
   );
 }
