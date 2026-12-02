@@ -15,15 +15,62 @@ interface Props {
   autoFocusName?: boolean;
 }
 
+/**
+ * Campo de preço com vírgula fixa (estilo calculadora):
+ * o usuário digita apenas dígitos e a vírgula avança automaticamente.
+ * Ex.: digita 1 2 5 0 → exibe "12,50"; digita mais 5 → "125,05" (não, avança: "1.250,5" não, sempre 2 casas)
+ * Internamente: mantém apenas dígitos, insere vírgula antes dos últimos 2.
+ */
+function usePriceMask(initial: string) {
+  // Converte valor canônico ("12.5") em dígitos brutos ("1250")
+  const toDigits = (canonical: string) => {
+    const [i, f = ''] = canonical.split('.');
+    return (i + f.padEnd(2, '0').slice(0, 2)).replace(/\D/g, '');
+  };
+
+  const [digits, setDigits] = useState(() => initial ? toDigits(initial) : '');
+
+  // Exibe como "0,00", "12,50", "1.250,00" etc.
+  const display = (() => {
+    const d = digits.replace(/^0+/, '') || '0';
+    const padded = d.padStart(3, '0');
+    const intPart = padded.slice(0, padded.length - 2).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    const fracPart = padded.slice(-2);
+    return `${intPart},${fracPart}`;
+  })();
+
+  // Valor canônico para cálculo ("12.50")
+  const canonical = (() => {
+    const d = digits.replace(/^0+/, '') || '0';
+    const padded = d.padStart(3, '0');
+    return `${padded.slice(0, padded.length - 2)}.${padded.slice(-2)}`;
+  })();
+
+  function handleKey(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.key >= '0' && e.key <= '9') {
+      e.preventDefault();
+      if (digits.length >= 10) return; // limite razoável
+      setDigits((d) => (d + e.key).replace(/^0+/, '') || '0');
+    } else if (e.key === 'Backspace') {
+      e.preventDefault();
+      setDigits((d) => d.slice(0, -1));
+    }
+  }
+
+  function reset() { setDigits(''); }
+
+  return { display, canonical, digits, handleKey, reset };
+}
+
 /** Formulário usado tanto para adicionar quanto para editar um produto. */
 export default function ProductForm({ initial, submitLabel, onSubmit, onCancel, autoFocusName }: Props) {
   const [name, setName] = useState(initial?.name ?? '');
-  const [price, setPrice] = useState(initial?.price.replace('.', ',') ?? '');
+  const price = usePriceMask(initial?.price ?? '');
   const [qty, setQty] = useState(initial?.quantity.replace('.', ',') ?? '');
   const [errors, setErrors] = useState<{ name?: string; price?: string; qty?: string }>({});
   const nameRef = useRef<HTMLInputElement>(null);
 
-  const p = normalizeDecimal(price, PRICE_DECIMALS);
+  const p = normalizeDecimal(price.canonical, PRICE_DECIMALS);
   const q = normalizeDecimal(qty, QTY_DECIMALS);
   const preview = p !== null && q !== null ? formatCents(subtotalCents(p, q)) : null;
 
@@ -32,8 +79,7 @@ export default function ProductForm({ initial, submitLabel, onSubmit, onCancel, 
     const next: typeof errors = {};
     const trimmed = name.trim();
     if (!trimmed) next.name = 'Informe o nome do produto.';
-    if (price.trim() === '') next.price = 'Informe o preço.';
-    else if (p === null) next.price = `Preço inválido (até ${PRICE_DECIMALS} casas, sem negativos).`;
+    if (!price.digits || price.canonical === '0.00') next.price = 'Informe o preço.';
     if (qty.trim() === '') next.qty = 'Informe a quantidade.';
     else if (q === null) next.qty = `Quantidade inválida (até ${QTY_DECIMALS} casas, sem negativos).`;
     else if (/^0+([.,]0*)?$/.test(qty.trim())) next.qty = 'A quantidade deve ser maior que zero.';
@@ -42,7 +88,7 @@ export default function ProductForm({ initial, submitLabel, onSubmit, onCancel, 
     onSubmit({ name: trimmed, price: p!, quantity: q! });
     if (!initial) {
       setName('');
-      setPrice('');
+      price.reset();
       setQty('');
       nameRef.current?.focus();
     }
@@ -74,12 +120,12 @@ export default function ProductForm({ initial, submitLabel, onSubmit, onCancel, 
           </label>
           <input
             id={`p-${initial ? 'e' : 'a'}`}
-            className={`field ${errors.price ? 'field-error' : ''}`}
-            inputMode="decimal"
-            value={price}
+            className={`field text-right font-mono ${errors.price ? 'field-error' : ''}`}
+            inputMode="numeric"
+            value={price.display}
             autoComplete="off"
-            placeholder="0,00"
-            onChange={(e) => setPrice(e.target.value)}
+            readOnly
+            onKeyDown={price.handleKey}
           />
           {errors.price && <p className="mt-1 text-sm text-red-600">{errors.price}</p>}
         </div>
