@@ -16,61 +16,89 @@ interface Props {
 }
 
 /**
- * Campo de preço com vírgula fixa (estilo calculadora):
- * o usuário digita apenas dígitos e a vírgula avança automaticamente.
- * Ex.: digita 1 2 5 0 → exibe "12,50"; digita mais 5 → "125,05" (não, avança: "1.250,5" não, sempre 2 casas)
- * Internamente: mantém apenas dígitos, insere vírgula antes dos últimos 2.
+ * Campo de preço com vírgula fixa (estilo calculadora).
+ * Usa um <input type="tel"> invisível para abrir o teclado numérico no celular.
+ * O display visível mostra o valor formatado; o input oculto recebe os dígitos.
  */
-function usePriceMask(initial: string) {
-  // Converte valor canônico ("12.5") em dígitos brutos ("1250")
-  const toDigits = (canonical: string) => {
-    const [i, f = ''] = canonical.split('.');
+function PriceField({
+  id,
+  hasError,
+  initialCanonical,
+  onChange,
+}: {
+  id: string;
+  hasError: boolean;
+  initialCanonical: string;
+  onChange: (canonical: string) => void;
+}) {
+  const toDigits = (c: string) => {
+    const [i, f = ''] = c.split('.');
     return (i + f.padEnd(2, '0').slice(0, 2)).replace(/\D/g, '');
   };
 
-  const [digits, setDigits] = useState(() => initial ? toDigits(initial) : '');
+  const [digits, setDigits] = useState(() => (initialCanonical ? toDigits(initialCanonical) : ''));
+  const hiddenRef = useRef<HTMLInputElement>(null);
 
-  // Exibe como "0,00", "12,50", "1.250,00" etc.
   const display = (() => {
     const d = digits.replace(/^0+/, '') || '0';
     const padded = d.padStart(3, '0');
     const intPart = padded.slice(0, padded.length - 2).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-    const fracPart = padded.slice(-2);
-    return `${intPart},${fracPart}`;
+    return `${intPart},${padded.slice(-2)}`;
   })();
 
-  // Valor canônico para cálculo ("12.50")
-  const canonical = (() => {
-    const d = digits.replace(/^0+/, '') || '0';
+  function handleChange(e: React.ChangeEvent<HTMLInputElement>) {
+    // Extrai só os dígitos do que foi digitado
+    const raw = e.target.value.replace(/\D/g, '');
+    if (raw.length > 10) return;
+    setDigits(raw);
+    const d = raw.replace(/^0+/, '') || '0';
     const padded = d.padStart(3, '0');
-    return `${padded.slice(0, padded.length - 2)}.${padded.slice(-2)}`;
-  })();
-
-  function handleKey(e: React.KeyboardEvent<HTMLInputElement>) {
-    if (e.key >= '0' && e.key <= '9') {
-      e.preventDefault();
-      if (digits.length >= 10) return; // limite razoável
-      setDigits((d) => (d + e.key).replace(/^0+/, '') || '0');
-    } else if (e.key === 'Backspace') {
-      e.preventDefault();
-      setDigits((d) => d.slice(0, -1));
-    }
+    const can = `${padded.slice(0, padded.length - 2)}.${padded.slice(-2)}`;
+    onChange(can);
+    // Mantém o input oculto sempre vazio para aceitar novos dígitos
+    e.target.value = '';
   }
 
-  function reset() { setDigits(''); }
+  function focus() {
+    hiddenRef.current?.focus();
+  }
 
-  return { display, canonical, digits, handleKey, reset };
+  return (
+    <div className="relative" onClick={focus}>
+      {/* Display visual — não recebe foco */}
+      <div
+        id={id}
+        role="textbox"
+        aria-label="Preço unitário"
+        className={`field text-right font-mono cursor-text flex items-center justify-end ${hasError ? 'field-error' : ''}`}
+      >
+        {display}
+      </div>
+      {/* Input invisível que abre o teclado */}
+      <input
+        ref={hiddenRef}
+        type="tel"
+        inputMode="numeric"
+        className="absolute inset-0 opacity-0 w-full h-full cursor-text"
+        value=""
+        onChange={handleChange}
+        autoComplete="off"
+        aria-hidden="true"
+        tabIndex={-1}
+      />
+    </div>
+  );
 }
 
 /** Formulário usado tanto para adicionar quanto para editar um produto. */
 export default function ProductForm({ initial, submitLabel, onSubmit, onCancel, autoFocusName }: Props) {
   const [name, setName] = useState(initial?.name ?? '');
-  const price = usePriceMask(initial?.price ?? '');
+  const [priceCanonical, setPriceCanonical] = useState(initial?.price ?? '0.00');
   const [qty, setQty] = useState(initial?.quantity.replace('.', ',') ?? '');
   const [errors, setErrors] = useState<{ name?: string; price?: string; qty?: string }>({});
   const nameRef = useRef<HTMLInputElement>(null);
 
-  const p = normalizeDecimal(price.canonical, PRICE_DECIMALS);
+  const p = normalizeDecimal(priceCanonical, PRICE_DECIMALS);
   const q = normalizeDecimal(qty, QTY_DECIMALS);
   const preview = p !== null && q !== null ? formatCents(subtotalCents(p, q)) : null;
 
@@ -79,7 +107,7 @@ export default function ProductForm({ initial, submitLabel, onSubmit, onCancel, 
     const next: typeof errors = {};
     const trimmed = name.trim();
     if (!trimmed) next.name = 'Informe o nome do produto.';
-    if (!price.digits || price.canonical === '0.00') next.price = 'Informe o preço.';
+    if (!priceCanonical || priceCanonical === '0.00') next.price = 'Informe o preço.';
     if (qty.trim() === '') next.qty = 'Informe a quantidade.';
     else if (q === null) next.qty = `Quantidade inválida (até ${QTY_DECIMALS} casas, sem negativos).`;
     else if (/^0+([.,]0*)?$/.test(qty.trim())) next.qty = 'A quantidade deve ser maior que zero.';
@@ -88,7 +116,7 @@ export default function ProductForm({ initial, submitLabel, onSubmit, onCancel, 
     onSubmit({ name: trimmed, price: p!, quantity: q! });
     if (!initial) {
       setName('');
-      price.reset();
+      setPriceCanonical('0.00');
       setQty('');
       nameRef.current?.focus();
     }
@@ -118,14 +146,11 @@ export default function ProductForm({ initial, submitLabel, onSubmit, onCancel, 
           <label htmlFor={`p-${initial ? 'e' : 'a'}`} className="block text-sm font-medium text-slate-700 mb-1">
             Preço unitário (R$)
           </label>
-          <input
+          <PriceField
             id={`p-${initial ? 'e' : 'a'}`}
-            className={`field text-right font-mono ${errors.price ? 'field-error' : ''}`}
-            inputMode="numeric"
-            value={price.display}
-            autoComplete="off"
-            readOnly
-            onKeyDown={price.handleKey}
+            hasError={!!errors.price}
+            initialCanonical={initial?.price ?? ''}
+            onChange={setPriceCanonical}
           />
           {errors.price && <p className="mt-1 text-sm text-red-600">{errors.price}</p>}
         </div>
